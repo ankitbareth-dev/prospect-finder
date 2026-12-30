@@ -1,10 +1,10 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Cookie, Depends, Response
 from sqlalchemy.orm import Session
 
 from prospect_finder.core.database import get_db
-from prospect_finder.modules.auth.controller import login
+from prospect_finder.modules.auth.controller import login, logout
 from prospect_finder.modules.auth.schemas import LoginRequest
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -13,6 +13,20 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
 @router.post("/login")
 def login_route(
     request: LoginRequest,
+    response: Response,
     db: Annotated[Session, Depends(get_db)],
 ) -> dict[str, str]:
-    return login(db=db, request=request)
+    return login(db=db, request=request, response=response)
+
+
+@router.post("/logout")
+def logout_route(
+    response: Response,
+    db: Annotated[Session, Depends(get_db)],
+    session_token: Annotated[str | None, Cookie(alias="session_id")] = None,
+) -> dict[str, str]:
+    return logout(
+        db=db,
+        session_token=session_token,
+        response=response,
+    )

@@ -1,21 +1,54 @@
-from fastapi import HTTPException, status
+from fastapi import HTTPException, Response, status
 from sqlalchemy.orm import Session
 
 from prospect_finder.modules.auth.schemas import LoginRequest
-from prospect_finder.modules.auth.service import authenticate_admin
+from prospect_finder.modules.auth.service import authenticate_admin, logout_admin
 
 
-def login(db: Session, request: LoginRequest) -> dict[str, str]:
-    is_authenticated = authenticate_admin(
+def login(
+    db: Session,
+    request: LoginRequest,
+    response: Response,
+) -> dict[str, str]:
+    session_token = authenticate_admin(
         db=db,
         email=request.email,
         password=request.password,
     )
 
-    if not is_authenticated:
+    if session_token is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
         )
 
+    response.set_cookie(
+        key="session_id",
+        value=session_token,
+        httponly=True,
+        secure=False,
+        samesite="lax",
+        max_age=7 * 24 * 60 * 60,
+        path="/",
+    )
+
     return {"message": "Login successful"}
+
+
+def logout(
+    db: Session,
+    session_token: str | None,
+    response: Response,
+) -> dict[str, str]:
+    if session_token:
+        logout_admin(db=db, session_token=session_token)
+
+    response.delete_cookie(
+        key="session_id",
+        httponly=True,
+        secure=False,
+        samesite="lax",
+        path="/",
+    )
+
+    return {"message": "Logout successful"}
