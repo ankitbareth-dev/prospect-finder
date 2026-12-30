@@ -10,6 +10,10 @@ wheels/
 .venv
 
 
+# env
+.env
+
+
 # only for developer
 project.md
 project-progression.md
