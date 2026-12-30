@@ -4,7 +4,7 @@ from fastapi import APIRouter, Cookie, Depends, Response
 from sqlalchemy.orm import Session
 
 from prospect_finder.core.database import get_db
-from prospect_finder.modules.auth.controller import login, logout
+from prospect_finder.modules.auth.controller import check_auth, login, logout
 from prospect_finder.modules.auth.schemas import LoginRequest
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -30,3 +30,11 @@ def logout_route(
         session_token=session_token,
         response=response,
     )
+
+
+@router.get("/check")
+def check_auth_route(
+    db: Annotated[Session, Depends(get_db)],
+    session_token: Annotated[str | None, Cookie(alias="session_id")] = None,
+) -> dict[str, bool]:
+    return check_auth(db=db, session_token=session_token)

@@ -11,6 +11,7 @@ from prospect_finder.modules.auth.repository import (
     create_admin_session,
     delete_admin_session,
     get_admin_by_email,
+    get_admin_session_by_token_hash,
 )
 
 
@@ -49,3 +50,17 @@ def logout_admin(db: Session, session_token: str) -> None:
     )
 
     db.commit()
+
+
+def check_admin_session(db: Session, session_token: str) -> bool:
+    token_hash = hash_session_token(session_token)
+
+    admin_session = get_admin_session_by_token_hash(
+        db=db,
+        token_hash=token_hash,
+    )
+
+    if admin_session is None:
+        return False
+
+    return admin_session.expires_at > datetime.now(UTC)

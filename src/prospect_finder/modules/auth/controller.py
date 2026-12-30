@@ -2,7 +2,11 @@ from fastapi import HTTPException, Response, status
 from sqlalchemy.orm import Session
 
 from prospect_finder.modules.auth.schemas import LoginRequest
-from prospect_finder.modules.auth.service import authenticate_admin, logout_admin
+from prospect_finder.modules.auth.service import (
+    authenticate_admin,
+    check_admin_session,
+    logout_admin,
+)
 
 
 def login(
@@ -52,3 +56,18 @@ def logout(
     )
 
     return {"message": "Logout successful"}
+
+
+def check_auth(
+    db: Session,
+    session_token: str | None,
+) -> dict[str, bool]:
+    if not session_token:
+        return {"authenticated": False}
+
+    is_authenticated = check_admin_session(
+        db=db,
+        session_token=session_token,
+    )
+
+    return {"authenticated": is_authenticated}

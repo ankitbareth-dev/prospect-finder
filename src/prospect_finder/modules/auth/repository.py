@@ -29,6 +29,16 @@ def create_admin_session(
     return session
 
 
+def get_admin_session_by_token_hash(
+    db: Session,
+    token_hash: str,
+) -> AdminSession | None:
+    result: AdminSession | None = db.scalar(
+        select(AdminSession).where(AdminSession.token_hash == token_hash)
+    )
+    return result
+
+
 def delete_admin_session(db: Session, token_hash: str) -> None:
     session = db.scalar(
         select(AdminSession).where(AdminSession.token_hash == token_hash)
