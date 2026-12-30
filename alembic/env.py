@@ -3,6 +3,7 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
+import prospect_finder.modules.auth.models as auth_models
 from prospect_finder.core.config import settings
 from prospect_finder.core.database import Base
 
@@ -15,6 +16,8 @@ config.set_main_option(
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
+
+_ = auth_models.Admin
 
 target_metadata = Base.metadata
 

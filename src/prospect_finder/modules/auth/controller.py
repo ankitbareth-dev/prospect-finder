@@ -1,11 +1,13 @@
 from fastapi import HTTPException, status
+from sqlalchemy.orm import Session
 
 from prospect_finder.modules.auth.schemas import LoginRequest
 from prospect_finder.modules.auth.service import authenticate_admin
 
 
-def login(request: LoginRequest) -> dict[str, str]:
+def login(db: Session, request: LoginRequest) -> dict[str, str]:
     is_authenticated = authenticate_admin(
+        db=db,
         email=request.email,
         password=request.password,
     )
