@@ -14,6 +14,14 @@ from prospect_finder.modules.auth.controller import clear_session_cookie
 logger = logging.getLogger(__name__)
 
 
+class PublicAPIError(HTTPException):
+    """Only use fixed, client-safe messages and codes."""
+
+    def __init__(self, status: int, code: str, message: str):
+        super().__init__(status, message)
+        self.code = code
+
+
 def failure(
     status: int,
     code: str,
@@ -31,6 +39,8 @@ def failure(
 def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException) -> JSONResponse:
+        if isinstance(exc, PublicAPIError):
+            return failure(exc.status_code, exc.code, exc.detail)
         codes = {
             401: "UNAUTHORIZED",
             403: "FORBIDDEN",
