@@ -1,11 +1,12 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from sqlalchemy import text
 
 from prospect_finder.api.errors import register_error_handlers
 from prospect_finder.api.routes import api_router
 from prospect_finder.core.database import engine
+from prospect_finder.modules.auth.dependencies import require_session
 
 
 @asynccontextmanager
@@ -30,6 +31,7 @@ app = FastAPI(
     description="Backend API for Prospect Finder.",
     version="0.1.0",
     lifespan=lifespan,
+    dependencies=[Depends(require_session)],
 )
 
 app.include_router(api_router, prefix="/api/v1")

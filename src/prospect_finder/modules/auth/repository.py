@@ -37,14 +37,12 @@ def create_admin_session(
     return session
 
 
-def get_admin_session_by_token_hash(
-    db: Session,
-    token_hash: str,
-) -> AdminSession | None:
-    result: AdminSession | None = db.scalar(
-        select(AdminSession).where(AdminSession.token_hash == token_hash)
+def get_active_admin(db: Session, token_hash: str, now: datetime) -> Admin | None:
+    return db.scalar(
+        select(Admin)
+        .join(AdminSession, AdminSession.admin_id == Admin.id)
+        .where(AdminSession.token_hash == token_hash, AdminSession.expires_at > now)
     )
-    return result
 
 
 def delete_admin_session(db: Session, token_hash: str) -> None:
