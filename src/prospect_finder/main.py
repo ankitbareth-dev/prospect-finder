@@ -1,10 +1,12 @@
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
 from prospect_finder.api.errors import register_error_handlers
 from prospect_finder.api.routes import api_router
+from prospect_finder.core.config import settings
 from prospect_finder.core.database import engine
 from prospect_finder.modules.auth.dependencies import require_session
 
@@ -34,5 +36,13 @@ app = FastAPI(
     dependencies=[Depends(require_session)],
 )
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.allowed_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PATCH"],
+    allow_headers=["Content-Type"],
+    expose_headers=["Retry-After"],
+)
 app.include_router(api_router, prefix="/api/v1")
 register_error_handlers(app)

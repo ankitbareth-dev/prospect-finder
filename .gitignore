@@ -15,6 +15,7 @@ wheels/
 
 
 # only for developer
+docs/
 project.md
 project-progression.md
 prospects.csv
