@@ -15,6 +15,11 @@ class Settings(BaseSettings):
     smtp_test_recipient: str = ""
     sender_account_encryption_key: SecretStr = SecretStr("")
 
+    tavily_api_key: SecretStr = SecretStr("")
+    openrouter_api_key: SecretStr = SecretStr("")
+    openrouter_model: str = ""
+    ai_request_timeout: str = ""
+
     @property
     def secure_cookies(self) -> bool:
         return self.environment != "local"

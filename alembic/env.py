@@ -4,6 +4,7 @@ from alembic import context
 from sqlalchemy import engine_from_config, pool
 
 import prospect_finder.modules.auth.models as auth_models
+import prospect_finder.modules.discovery.models as discovery_models
 import prospect_finder.modules.prospects.models as prospect_models
 import prospect_finder.modules.sender_accounts.models as sender_models
 from prospect_finder.core.config import settings
@@ -19,7 +20,12 @@ config.set_main_option(
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-_ = auth_models.Admin, sender_models.SenderAccount, prospect_models.Prospect
+_ = (
+    discovery_models.DiscoveryJob,
+    auth_models.Admin,
+    sender_models.SenderAccount,
+    prospect_models.Prospect,
+)
 
 target_metadata = Base.metadata
 

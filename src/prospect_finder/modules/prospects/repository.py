@@ -16,9 +16,18 @@ def sender_exists(db: Session, sender_id: int) -> bool:
 
 
 def insert_new(db: Session, sender_id: int, rows: list[ProspectRow]) -> int:
+    return len(insert_ids(db, sender_id, rows))
+
+
+def insert_ids(
+    db: Session, sender_id: int, rows: list[ProspectRow], source: str = "csv_import"
+) -> list[int]:
     # Count only inserted rows, even for simultaneous uploads of the same email.
     insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
-    values = [dict(row.model_dump(), sender_account_id=sender_id) for row in rows]
+    values = [
+        dict(row.model_dump(), sender_account_id=sender_id, source=source)
+        for row in rows
+    ]
     statement = (
         insert(Prospect)
         .values(values)
@@ -27,7 +36,7 @@ def insert_new(db: Session, sender_id: int, rows: list[ProspectRow]) -> int:
         )
         .returning(Prospect.id)
     )
-    return len(db.scalars(statement).all())
+    return list(db.scalars(statement))
 
 
 def list_prospects(db: Session, sender_id: int) -> list[Prospect]:

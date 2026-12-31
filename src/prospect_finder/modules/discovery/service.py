@@ -1,0 +1,249 @@
+from datetime import UTC, datetime
+from time import monotonic
+
+import httpx
+from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from prospect_finder.api.errors import PublicAPIError
+from prospect_finder.core.config import settings
+from prospect_finder.core.database import SessionLocal
+from prospect_finder.modules.discovery import repository as repo
+from prospect_finder.modules.discovery.criteria import MAX_PAGES, queries
+from prospect_finder.modules.discovery.models import DiscoveredProspect, DiscoveryJob
+from prospect_finder.modules.discovery.providers import openrouter, tavily
+from prospect_finder.modules.discovery.schemas import Edit, JobRead, LeadRead, Review
+from prospect_finder.modules.prospects.repository import insert_ids
+from prospect_finder.modules.prospects.schemas import ProspectRow
+from prospect_finder.modules.prospects.service import require_sender
+
+
+def timeout_seconds() -> float:
+    try:
+        timeout = float(settings.ai_request_timeout)
+        keys = (settings.tavily_api_key, settings.openrouter_api_key)
+        if (
+            not 0 < timeout <= 90
+            or settings.openrouter_model != openrouter.MODEL
+            or any(
+                not key.get_secret_value().isprintable()
+                or not key.get_secret_value().isascii()
+                or not key.get_secret_value().strip()
+                or " " in key.get_secret_value()
+                for key in keys
+            )
+        ):
+            raise ValueError
+        return timeout
+    except ValueError:
+        raise PublicAPIError(
+            503,
+            "DISCOVERY_NOT_CONFIGURED",
+            "Check discovery API keys, free model and timeout settings",
+        ) from None
+
+
+def start(db: Session) -> JobRead:
+    timeout_seconds()
+    repo.expire_jobs(db)
+    if repo.active_job(db):
+        raise PublicAPIError(409, "JOB_ACTIVE", "Discovery already in progress")
+    run = DiscoveryJob()
+    db.add(run)
+    try:
+        db.flush()
+        result = JobRead.model_validate(run)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        if repo.active_job(db):
+            raise PublicAPIError(
+                409, "JOB_ACTIVE", "Discovery already in progress"
+            ) from None
+        raise
+    return result
+
+
+def jobs(db: Session) -> list[JobRead]:
+    repo.expire_jobs(db)
+    db.commit()
+    return [JobRead.model_validate(row) for row in repo.jobs(db)]
+
+
+def job(db: Session, job_id: int) -> JobRead:
+    repo.expire_jobs(db)
+    db.commit()
+    run = repo.job(db, job_id)
+    if not run:
+        raise PublicAPIError(404, "JOB_NOT_FOUND", "Discovery job not found")
+    return JobRead.model_validate(run)
+
+
+def finish(job_id: int, error: str | None) -> None:
+    with SessionLocal.begin() as db:
+        run = repo.job(db, job_id, lock=True)
+        if run and run.status == "running":
+            run.status = (
+                "completed"
+                if not error
+                else ("partially_completed" if run.discovered_count else "failed")
+            )
+            run.error_message = error
+            run.completed_at = datetime.now(UTC)
+
+
+def provider_error(exc: Exception) -> str:
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HTTP {exc.response.status_code}"
+    if isinstance(exc, httpx.TimeoutException):
+        return "timeout"
+    return "unavailable or invalid response"
+
+
+def discover(job_id: int, client: httpx.Client) -> str | None:
+    deadline = monotonic() + 1200
+    hits: dict[str, tavily.Page] = {}
+    errors: set[str] = set()
+    for query in queries(job_id):
+        try:
+            results = tavily.search(client, query)
+        except (httpx.HTTPError, ValueError) as exc:
+            errors.add("Tavily search: " + provider_error(exc))
+            if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (
+                401,
+                402,
+                403,
+                429,
+                432,
+                433,
+            ):
+                break
+            continue
+        for hit in results:
+            if hit.url not in hits:
+                hits[hit.url] = hit
+                break
+
+    if not hits:
+        return "; ".join(sorted(errors)) or None
+    try:
+        pages = tavily.extract(client, list(hits)[:MAX_PAGES])
+    except (httpx.HTTPError, ValueError) as exc:
+        return "Tavily extract: " + provider_error(exc)
+    if len({p.url for p in pages}) < len(hits):
+        errors.add("Some sources were inaccessible")
+    for page in pages[:MAX_PAGES]:
+        if monotonic() > deadline:
+            errors.add("Time budget exceeded")
+            break
+        page.published_date = hits[page.url].published_date or page.published_date
+        try:
+            leads, malformed = openrouter.analyze(client, page.raw_content or "")
+            if malformed:
+                errors.add("OpenRouter returned invalid records")
+        except (httpx.HTTPError, ValueError) as exc:
+            errors.add("OpenRouter: " + provider_error(exc))
+            if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (
+                401,
+                402,
+                403,
+                429,
+            ):
+                break
+            continue
+        # Do not hold database locks or connections across provider requests.
+        with SessionLocal.begin() as db:
+            run = repo.job(db, job_id, lock=True)
+            if not run or run.status != "running":
+                return "Job expired"
+            for lead in leads:
+                repo.stage(db, run, page, lead)
+    return "; ".join(sorted(errors)) or None
+
+
+def run_job(job_id: int) -> None:
+    try:
+        with SessionLocal.begin() as db:
+            run = repo.job(db, job_id, lock=True)
+            if not run or run.status != "pending":
+                return
+            run.status = "running"
+        with httpx.Client(timeout=timeout_seconds(), follow_redirects=False) as client:
+            error = discover(job_id, client)
+    except Exception:
+        # Never persist provider bodies, request headers or database parameters.
+        error = "Discovery interrupted by an internal error"
+    finish(job_id, error)
+
+
+def prospects(db: Session, status: Review | None, job_id: int | None) -> list[LeadRead]:
+    return [LeadRead.model_validate(row) for row in repo.prospects(db, status, job_id)]
+
+
+def pending(db: Session, ids: list[int]) -> list[DiscoveredProspect]:
+    if len(ids) != len(set(ids)):
+        raise PublicAPIError(
+            422, "DUPLICATE_SELECTION", "Select each opportunity only once"
+        )
+    rows = repo.lock_leads(db, ids)
+    if len(rows) != len(ids):
+        raise PublicAPIError(404, "LEAD_NOT_FOUND", "Discovered prospect not found")
+    if any(row.status != "pending" for row in rows):
+        raise PublicAPIError(
+            409, "ALREADY_REVIEWED", "Only pending prospects can be reviewed"
+        )
+    return rows
+
+
+def edit(db: Session, lead_id: int, changes: Edit) -> LeadRead:
+    row = pending(db, [lead_id])[0]
+    values = changes.model_dump(exclude_unset=True)
+    if not values or any(
+        k in values and not values[k]
+        for k in ("requirement", "opportunity_type", "service_category")
+    ):
+        raise PublicAPIError(422, "INVALID_EDIT", "Provide valid prospect changes")
+    for key, value in values.items():
+        setattr(row, key, value)
+    result = LeadRead.model_validate(row)
+    db.commit()
+    return result
+
+
+def reject(db: Session, lead_id: int) -> LeadRead:
+    row = pending(db, [lead_id])[0]
+    row.status = "rejected"
+    row.reviewed_at = datetime.now(UTC)
+    result = LeadRead.model_validate(row)
+    db.commit()
+    return result
+
+
+def approve(db: Session, ids: list[int], sender_id: int) -> list[LeadRead]:
+    require_sender(db, sender_id)
+    rows = pending(db, ids)
+    try:
+        prospects_to_add = [
+            ProspectRow.model_validate(row, from_attributes=True) for row in rows
+        ]
+    except ValidationError:
+        raise PublicAPIError(
+            422, "EMAIL_REQUIRED", "Every approved prospect needs a valid email"
+        ) from None
+    # Do not assume RETURNING rows follow the input order.
+    for row, prospect in zip(rows, prospects_to_add, strict=True):
+        inserted = insert_ids(db, sender_id, [prospect], source="ai_discovery")
+        if not inserted:
+            db.rollback()
+            raise PublicAPIError(
+                409,
+                "DUPLICATE_PROSPECT",
+                "Email already selected or registered for this sender",
+            )
+        row.prospect_id = inserted[0]
+        row.status = "approved"
+        row.reviewed_at = datetime.now(UTC)
+    result = [LeadRead.model_validate(row) for row in rows]
+    db.commit()
+    return result
