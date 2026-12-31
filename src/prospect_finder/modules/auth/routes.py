@@ -5,12 +5,13 @@ from sqlalchemy.orm import Session
 
 from prospect_finder.core.database import get_db
 from prospect_finder.modules.auth.controller import check_auth, login, logout
+from prospect_finder.modules.auth.limiter import limit_login
 from prospect_finder.modules.auth.schemas import LoginRequest
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 
-@router.post("/login")
+@router.post("/login", dependencies=[Depends(limit_login)])
 def login_route(
     request: LoginRequest,
     response: Response,
@@ -19,7 +20,7 @@ def login_route(
     return login(db=db, request=request, response=response)
 
 
-@router.post("/logout")
+@router.post("/logout", name="auth_logout")
 def logout_route(
     response: Response,
     db: Annotated[Session, Depends(get_db)],

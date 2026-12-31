@@ -1,6 +1,7 @@
 from fastapi import HTTPException, Response, status
 from sqlalchemy.orm import Session
 
+from prospect_finder.core.config import settings
 from prospect_finder.modules.auth.schemas import LoginRequest
 from prospect_finder.modules.auth.service import (
     authenticate_admin,
@@ -30,7 +31,7 @@ def login(
         key="session_id",
         value=session_token,
         httponly=True,
-        secure=False,
+        secure=settings.secure_cookies,
         samesite="lax",
         max_age=7 * 24 * 60 * 60,
         path="/",
@@ -47,15 +48,18 @@ def logout(
     if session_token:
         logout_admin(db=db, session_token=session_token)
 
+    clear_session_cookie(response)
+    return {"message": "Logout successful"}
+
+
+def clear_session_cookie(response: Response) -> None:
     response.delete_cookie(
         key="session_id",
         httponly=True,
-        secure=False,
+        secure=settings.secure_cookies,
         samesite="lax",
         path="/",
     )
-
-    return {"message": "Logout successful"}
 
 
 def check_auth(

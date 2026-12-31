@@ -1,8 +1,15 @@
+from typing import Literal
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     database_url: str
+    environment: Literal["local", "prod", "production"] = "production"
+
+    @property
+    def secure_cookies(self) -> bool:
+        return self.environment != "local"
 
     model_config = SettingsConfigDict(
         env_file=".env",
