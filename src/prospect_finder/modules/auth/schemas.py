@@ -12,3 +12,7 @@ class AdminEmail(BaseModel):
 
 class LoginRequest(AdminEmail):
     password: str
+
+
+class AuthStatus(BaseModel):
+    authenticated: bool

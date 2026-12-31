@@ -36,6 +36,9 @@ class AuthTests(TestCase):
                 logout = self.client.post(AUTH + "/logout")
                 for result in (response, logout):
                     self.assertEqual(result.status_code, 200)
+                    self.assertTrue(result.json()["success"])
+                    self.assertIsNone(result.json()["error"])
+                    self.assertIsNone(result.json()["data"])
                     cookie = result.headers["set-cookie"]
                     self.assertEqual("Secure" in cookie, environment != "local")
                     self.assertIn("HttpOnly", cookie)
@@ -47,6 +50,7 @@ class AuthTests(TestCase):
             self.client.cookies.set("session_id", "token", domain="testserver.local")
             response = self.client.post(AUTH + "/logout")
         self.assertEqual(response.status_code, 503)
+        self.assertFailure(response, "LOGOUT_UNCONFIRMED")
         self.assertIn("Max-Age=0", response.headers["set-cookie"])
         self.assertIn("Secure", response.headers["set-cookie"])
         self.assertNotIn("secret", response.text)
@@ -57,7 +61,7 @@ class AuthTests(TestCase):
         self.db.scalars.side_effect = SQLAlchemyError("secret")
         response = self.client.post(AUTH + "/login", json=LOGIN)
         self.assertEqual(response.status_code, 500)
-        self.assertEqual(response.json(), {"detail": "Internal server error"})
+        self.assertFailure(response, "INTERNAL_ERROR")
         self.db.rollback.assert_called_once()
 
     @patch.object(limiter, "monotonic", return_value=100)
@@ -69,6 +73,7 @@ class AuthTests(TestCase):
             )
         response = self.client.post(AUTH + "/login", json=LOGIN)
         self.assertEqual(response.status_code, 429)
+        self.assertFailure(response, "RATE_LIMITED")
         self.assertEqual(response.headers["retry-after"], "60")
         self.assertEqual(self.db.scalars.call_count, 10)
         clock.return_value += 60
@@ -80,18 +85,24 @@ class AuthTests(TestCase):
         )
         response = self.client.post(AUTH + "/login", json=LOGIN)
         self.assertEqual(response.status_code, 401)
+        self.assertFailure(response, "INVALID_CREDENTIALS")
         self.db.execute.assert_not_called()
 
     def test_invalid_cookie(self):
         self.db.scalar.return_value = None
         self.client.cookies.set("session_id", "missing", domain="testserver.local")
         response = self.client.get(AUTH + "/check")
-        self.assertEqual(response.json(), {"authenticated": False})
+        self.assertEqual(response.json()["data"], {"authenticated": False})
+        self.assertTrue(response.json()["success"])
         self.assertNotIn("session_id", self.client.cookies)
 
     def test_validation_redacts_input(self):
         response = self.client.post(AUTH + "/login", json={"password": "secret"})
         self.assertEqual(response.status_code, 422)
+        self.assertFailure(response, "VALIDATION_ERROR")
+        self.assertEqual(
+            response.json()["error"]["fields"][0]["location"], ["body", "email"]
+        )
         self.assertNotIn("secret", response.text)
 
     @patch("prospect_finder.modules.auth.service.verify_password", return_value=True)
@@ -144,3 +155,30 @@ class AuthTests(TestCase):
             self.assertAlmostEqual(
                 (active[token].replace(tzinfo=UTC) - now).total_seconds(), 300, delta=5
             )
+
+    def assertFailure(self, response, code):
+        body = response.json()
+        self.assertEqual(set(body), {"success", "message", "data", "error"})
+        self.assertFalse(body["success"])
+        self.assertIsNone(body["data"])
+        self.assertEqual(body["error"]["code"], code)
+        self.assertNotIn("secret", response.text)
+
+    def test_unexpected_error(self):
+        self.db.scalars.side_effect = RuntimeError("secret")
+        client = TestClient(app, raise_server_exceptions=False)
+        self.addCleanup(client.close)
+        response = client.post(AUTH + "/login", json=LOGIN)
+        self.assertEqual(response.status_code, 500)
+        self.assertFailure(response, "INTERNAL_ERROR")
+
+    def test_method_error(self):
+        response = self.client.get(AUTH + "/login")
+        self.assertFailure(response, "METHOD_NOT_ALLOWED")
+        self.assertIn("POST", response.headers["allow"])
+
+    def test_documented_errors(self):
+        responses = app.openapi()["paths"][AUTH + "/login"]["post"]["responses"]
+        for status in ("401", "422", "429", "500", "503"):
+            schema = responses[status]["content"]["application/json"]["schema"]
+            self.assertEqual(schema["$ref"], "#/components/schemas/Failure")
