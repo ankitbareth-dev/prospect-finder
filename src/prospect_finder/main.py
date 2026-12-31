@@ -2,6 +2,8 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
@@ -55,3 +57,20 @@ async def database_error(request: Request, exc: SQLAlchemyError) -> JSONResponse
     if route == "auth_logout":
         clear_session_cookie(response)
     return response
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(
+    request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    if getattr(request.scope.get("route"), "name", None) != "login_route":
+        return await request_validation_exception_handler(request, exc)
+    return JSONResponse(
+        {
+            "detail": [
+                {"loc": error["loc"], "type": error["type"], "msg": error["msg"]}
+                for error in exc.errors()
+            ]
+        },
+        status_code=422,
+    )

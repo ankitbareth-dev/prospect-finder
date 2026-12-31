@@ -1,14 +1,22 @@
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from prospect_finder.modules.auth.models import Admin, AdminSession
 
 
 def get_admin_by_email(db: Session, email: str) -> Admin | None:
-    result: Admin | None = db.scalar(select(Admin).where(Admin.email == email))
-    return result
+    return db.scalars(
+        select(Admin).where(func.lower(func.trim(Admin.email)) == email)
+    ).one_or_none()
+
+
+def prune_sessions(db: Session, now: datetime, previous_hash: str | None) -> None:
+    condition = AdminSession.expires_at <= now
+    if previous_hash:
+        condition = condition | (AdminSession.token_hash == previous_hash)
+    db.execute(delete(AdminSession).where(condition))
 
 
 def create_admin_session(

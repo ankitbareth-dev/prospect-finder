@@ -1,7 +1,9 @@
 import hashlib
+import logging
 import secrets
 
 from pwdlib import PasswordHash
+from pwdlib.exceptions import HashVerificationError, UnknownHashError
 
 password_hash = PasswordHash.recommended()
 
@@ -11,7 +13,11 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, hashed_password: str) -> bool:
-    return password_hash.verify(password, hashed_password)
+    try:
+        return password_hash.verify(password, hashed_password)
+    except (UnknownHashError, HashVerificationError):
+        logging.getLogger(__name__).error("Unable to verify stored password hash")
+        return False
 
 
 def generate_session_token() -> str:

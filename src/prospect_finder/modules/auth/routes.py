@@ -16,8 +16,11 @@ def login_route(
     request: LoginRequest,
     response: Response,
     db: Annotated[Session, Depends(get_db)],
+    session_token: Annotated[str | None, Cookie(alias="session_id")] = None,
 ) -> dict[str, str]:
-    return login(db=db, request=request, response=response)
+    return login(
+        db=db, request=request, response=response, previous_token=session_token
+    )
 
 
 @router.post("/logout", name="auth_logout")
@@ -35,7 +38,8 @@ def logout_route(
 
 @router.get("/check")
 def check_auth_route(
+    response: Response,
     db: Annotated[Session, Depends(get_db)],
     session_token: Annotated[str | None, Cookie(alias="session_id")] = None,
 ) -> dict[str, bool]:
-    return check_auth(db=db, session_token=session_token)
+    return check_auth(db=db, session_token=session_token, response=response)

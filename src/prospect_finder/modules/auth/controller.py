@@ -14,11 +14,13 @@ def login(
     db: Session,
     request: LoginRequest,
     response: Response,
+    previous_token: str | None = None,
 ) -> dict[str, str]:
     session_token = authenticate_admin(
         db=db,
         email=request.email,
         password=request.password,
+        previous_token=previous_token,
     )
 
     if session_token is None:
@@ -33,7 +35,7 @@ def login(
         httponly=True,
         secure=settings.secure_cookies,
         samesite="lax",
-        max_age=7 * 24 * 60 * 60,
+        max_age=settings.session_expire_seconds,
         path="/",
     )
 
@@ -65,6 +67,7 @@ def clear_session_cookie(response: Response) -> None:
 def check_auth(
     db: Session,
     session_token: str | None,
+    response: Response,
 ) -> dict[str, bool]:
     if not session_token:
         return {"authenticated": False}
@@ -74,4 +77,6 @@ def check_auth(
         session_token=session_token,
     )
 
+    if not is_authenticated:
+        clear_session_cookie(response)
     return {"authenticated": is_authenticated}

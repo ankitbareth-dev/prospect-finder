@@ -54,7 +54,7 @@ class AuthTests(TestCase):
         self.db.rollback.assert_called_once()
 
     def test_database_error(self):
-        self.db.scalar.side_effect = SQLAlchemyError("secret")
+        self.db.scalars.side_effect = SQLAlchemyError("secret")
         response = self.client.post(AUTH + "/login", json=LOGIN)
         self.assertEqual(response.status_code, 500)
         self.assertEqual(response.json(), {"detail": "Internal server error"})
@@ -62,7 +62,7 @@ class AuthTests(TestCase):
 
     @patch.object(limiter, "monotonic", return_value=100)
     def test_limit_and_recovery(self, clock):
-        self.db.scalar.return_value = None
+        self.db.scalars.return_value.one_or_none.return_value = None
         for _ in range(10):
             self.assertEqual(
                 self.client.post(AUTH + "/login", json=LOGIN).status_code, 401
@@ -70,6 +70,77 @@ class AuthTests(TestCase):
         response = self.client.post(AUTH + "/login", json=LOGIN)
         self.assertEqual(response.status_code, 429)
         self.assertEqual(response.headers["retry-after"], "60")
-        self.assertEqual(self.db.scalar.call_count, 10)
+        self.assertEqual(self.db.scalars.call_count, 10)
         clock.return_value += 60
         self.assertEqual(self.client.post(AUTH + "/login", json=LOGIN).status_code, 401)
+
+    def test_invalid_hash(self):
+        self.db.scalars.return_value.one_or_none.return_value = Mock(
+            password_hash="broken"
+        )
+        response = self.client.post(AUTH + "/login", json=LOGIN)
+        self.assertEqual(response.status_code, 401)
+        self.db.execute.assert_not_called()
+
+    def test_invalid_cookie(self):
+        self.db.scalar.return_value = None
+        self.client.cookies.set("session_id", "missing", domain="testserver.local")
+        response = self.client.get(AUTH + "/check")
+        self.assertEqual(response.json(), {"authenticated": False})
+        self.assertNotIn("session_id", self.client.cookies)
+
+    def test_validation_redacts_input(self):
+        response = self.client.post(AUTH + "/login", json={"password": "secret"})
+        self.assertEqual(response.status_code, 422)
+        self.assertNotIn("secret", response.text)
+
+    @patch("prospect_finder.modules.auth.service.verify_password", return_value=True)
+    def test_rotation_and_expiration(self, verify):
+        from datetime import UTC, datetime, timedelta
+
+        from sqlalchemy import create_engine, select
+        from sqlalchemy.orm import Session
+        from sqlalchemy.pool import StaticPool
+
+        from prospect_finder.core.database import Base
+        from prospect_finder.core.security import hash_session_token
+        from prospect_finder.modules.auth.models import Admin, AdminSession
+        from prospect_finder.modules.auth.schemas import AdminEmail
+
+        engine = create_engine(
+            "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
+        )
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        now = datetime.now(UTC)
+        with Session(engine) as db:
+            email = AdminEmail(email=" Admin@EXAMPLE.COM ").email
+            self.assertEqual(email, LOGIN["email"])
+            db.add(Admin(id=1, email=email, password_hash="mock"))
+            for key, days in [("old", 1), ("expired", -1), ("other", 1)]:
+                db.add(
+                    AdminSession(
+                        admin_id=1,
+                        token_hash=hash_session_token(key),
+                        expires_at=now + timedelta(days=days),
+                    )
+                )
+            db.commit()
+            self.client.cookies.set("session_id", "old", domain="testserver.local")
+            with (
+                patch("prospect_finder.core.database.SessionLocal", return_value=db),
+                patch.object(settings, "session_expire_seconds", 300),
+            ):
+                response = self.client.post(
+                    AUTH + "/login", json={**LOGIN, "email": "ADMIN@example.com"}
+                )
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("Max-Age=300", response.headers["set-cookie"])
+            active = {
+                s.token_hash: s.expires_at for s in db.scalars(select(AdminSession))
+            }
+            token = hash_session_token(response.cookies["session_id"])
+            self.assertEqual(set(active), {token, hash_session_token("other")})
+            self.assertAlmostEqual(
+                (active[token].replace(tzinfo=UTC) - now).total_seconds(), 300, delta=5
+            )

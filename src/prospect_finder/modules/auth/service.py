@@ -2,6 +2,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.orm import Session
 
+from prospect_finder.core.config import settings
 from prospect_finder.core.security import (
     generate_session_token,
     hash_session_token,
@@ -12,6 +13,7 @@ from prospect_finder.modules.auth.repository import (
     delete_admin_session,
     get_admin_by_email,
     get_admin_session_by_token_hash,
+    prune_sessions,
 )
 
 
@@ -19,6 +21,7 @@ def authenticate_admin(
     db: Session,
     email: str,
     password: str,
+    previous_token: str | None = None,
 ) -> str | None:
     admin = get_admin_by_email(db, email)
 
@@ -27,7 +30,11 @@ def authenticate_admin(
 
     session_token = generate_session_token()
     token_hash = hash_session_token(session_token)
-    expires_at = datetime.now(UTC) + timedelta(days=7)
+    now = datetime.now(UTC)
+    expires_at = now + timedelta(seconds=settings.session_expire_seconds)
+    prune_sessions(
+        db, now, hash_session_token(previous_token) if previous_token else None
+    )
 
     create_admin_session(
         db=db,

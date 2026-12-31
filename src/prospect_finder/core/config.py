@@ -1,10 +1,12 @@
 from typing import Literal
 
+from pydantic import PositiveInt
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     database_url: str
+    session_expire_seconds: PositiveInt = 604800
     environment: Literal["local", "prod", "production"] = "production"
 
     @property
