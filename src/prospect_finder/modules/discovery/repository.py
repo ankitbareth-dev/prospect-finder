@@ -4,7 +4,7 @@ from hashlib import sha256
 from sqlalchemy import case, func, select, update
 from sqlalchemy.orm import Session
 
-from prospect_finder.modules.discovery.criteria import SERVICES, excluded
+from prospect_finder.modules.discovery.criteria import AI_SERVICES, SERVICES, excluded
 from prospect_finder.modules.discovery.models import (
     DiscoveredProspect,
     DiscoveryJob,
@@ -69,7 +69,8 @@ def prospects(
         stmt = stmt.where(DiscoveredProspect.status == status)
     if job_id is not None:
         stmt = stmt.where(DiscoveredProspect.discovery_job_id == job_id)
-    return list(db.scalars(stmt.order_by(DiscoveredProspect.id.desc())))
+    priority = case((DiscoveredProspect.service_category.in_(AI_SERVICES), 0), else_=1)
+    return list(db.scalars(stmt.order_by(priority, DiscoveredProspect.id.desc())))
 
 
 def lock_leads(db: Session, ids: list[int]) -> list[DiscoveredProspect]:

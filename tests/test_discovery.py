@@ -244,6 +244,66 @@ class DiscoveryTests(TestCase):
         ]
         self.assertEqual(extracted, [urls[0], URL])
 
+    def test_ai_buyers_rank_first_and_vendors_must_be_buying(self):
+        base = self.generated[0]
+        cases = [
+            ("Beta", "We provide AI agents and build systems for your business needs."),
+            ("Gamma", "Looking for AI agents? Contact us for a demo."),
+            ("Delta", "We sell software and need AI agents for our support team."),
+            ("Echo", "We are hiring a contract developer for AI agents."),
+            ("Foxtrot", "RFP: We need AI agents for claims processing."),
+        ]
+        for name, quote in cases:
+            self.content += f" {name} {quote}"
+            self.generated.append(
+                dict(
+                    base,
+                    company_name=name,
+                    requirement=quote,
+                    service_category="AI agents and multi-agent systems",
+                )
+            )
+        job = self.start()
+        self.assertEqual(job["discovered_count"], 2, job)
+        # The AI lead was saved first, so ordering by newest ID alone would fail.
+        for path in [LEADS, f"{LEADS}?job_id={job['id']}&status=pending"]:
+            rows = self.client.get(path).json()["data"]
+            self.assertEqual([row["company_name"] for row in rows], ["Delta", "Acme"])
+            self.assertLess(rows[0]["id"], rows[1]["id"])
+
+    def test_search_priority_and_ai_schema(self):
+        self.start()
+        searches = [
+            json.loads(r.content)["query"]
+            for r in self.requests
+            if r.url.path == "/search"
+        ]
+        self.assertIn("agentic AI", searches[0])
+        self.assertIn("multi-agent systems", searches[1])
+        for topic in [
+            "LLM",
+            "RAG",
+            "predictive analytics",
+            "AI automation",
+            "AI chatbot",
+            "generative AI",
+            "AI integration",
+            "AI/ML",
+            "custom software",
+            "web development",
+            "mobile application",
+            "SEO",
+        ]:
+            self.assertIn(topic, " ".join(searches))
+        request = next(r for r in self.requests if r.url.path.endswith("/completions"))
+        payload = json.loads(request.content)
+        categories = payload["response_format"]["json_schema"]["schema"]["$defs"][
+            "Candidate"
+        ]["properties"]["service_category"]["enum"]
+        self.assertEqual(categories[0], "agentic AI development")
+        self.assertIn("SEO services", categories)
+        self.assertIn("Prioritize AI/ML", payload["messages"][0]["content"])
+
     def test_target_counts_only_new_qualified_prospects(self):
         self.large_run = True
         job = self.start()

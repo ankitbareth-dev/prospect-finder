@@ -1,7 +1,24 @@
 import re
 import unicodedata
 
-SERVICES = (
+AI_SEARCHES = {
+    "agentic AI development": '"agentic AI" OR "agentic workflows"',
+    "AI agents and multi-agent systems": '"AI agents" OR "multi-agent systems"',
+    "AI/ML software development": '"AI developer" OR "AI/ML engineer"',
+    "generative AI applications": '"generative AI" OR "GenAI applications"',
+    "LLM integration and development": '"LLM integration" OR "LLM developer"',
+    "AI-powered business automation": '"AI automation" OR "AI workflow automation"',
+    "AI chatbots and virtual assistants": (
+        '"AI chatbot" OR "virtual assistant developer"'
+    ),
+    "AI integration into existing software": '"integrate AI" OR "AI integration"',
+    "RAG-based applications": '"RAG developer" OR "retrieval augmented generation"',
+    "machine learning and predictive analytics": (
+        '"machine learning" OR "predictive analytics"'
+    ),
+}
+AI_SERVICES = tuple(AI_SEARCHES)
+TRADITIONAL_SERVICES = (
     "website development",
     "web application development",
     "mobile application development",
@@ -18,6 +35,7 @@ SERVICES = (
     "software developers",
     "development agencies",
 )
+SERVICES = AI_SERVICES + TRADITIONAL_SERVICES
 SOURCES = (
     "ycombinator.com",
     "linkedin.com",
@@ -30,6 +48,35 @@ TARGET_PROSPECTS = 100
 EXTRACT_BATCH_SIZE = 5
 SEARCH_RESULTS = 20
 ALLOWED_TYPES = ("job_posting", "service_requirement", "other")
+
+_DEMAND = re.compile(
+    r"\b(?:we|i|our (?:company|team|business))\s+(?:are |am )?"
+    r"(?:need|want|seek|require|plan to|looking (?:for|to)|hiring)\b|"
+    r"\b(?:hiring|recruiting|seeks?|seeking|looking (?:for|to)|needs?|requires?|"
+    r"wanted|needed|vacancy|join our team|job opening|recommendations? for|"
+    r"in search of|planning to|can anyone recommend)\b",
+    re.I,
+)
+_SALES_PITCH = re.compile(
+    r"\b(?:are you looking for|do you need|your (?:business )?needs|"
+    r"(?:seeking|looking for) (?:new )?(?:clients|customers|projects|work)|"
+    r"(?:we|i) (?:offer|provide|sell|specialize in|build|deliver)|"
+    r"hire (?:us|me)|contact us|book a demo)\b",
+    re.I,
+)
+
+
+def has_demand(requirement: str) -> bool:
+    # Remove common sales phrases before testing for a separate buyer request.
+    if _SALES_PITCH.search(requirement):
+        requirement = re.sub(
+            r"(?:^|[.!]\s+)(?:looking for|need)\b[^?!.]*\?",
+            " ",
+            requirement,
+            flags=re.I,
+        )
+    return bool(_DEMAND.search(_SALES_PITCH.sub(" ", requirement)))
+
 
 # Match each opportunity independently: a single page may contain many listings.
 _EXCLUDED = re.compile(
@@ -80,25 +127,35 @@ def excluded(
 
 
 def queries(job_id: int) -> list[str]:
-    # Rotate service/source pairings while keeping general web searches unrestricted.
+    # Keep the first searches focused on agents on every run.
     def terms(offset: int) -> str:
         return " OR ".join(
-            SERVICES[(job_id + offset + i) % len(SERVICES)] for i in range(3)
+            TRADITIONAL_SERVICES[(job_id + offset + i) % len(TRADITIONAL_SERVICES)]
+            for i in range(3)
         )
 
     platforms = list(SOURCES)
     if job_id % 2 == 0:
         platforms.reverse()
+    demand = '("looking for" OR "we need" OR "seeking" OR "hiring")'
+    primary = [f"{demand} ({keywords})" for keywords in AI_SEARCHES.values()]
+    for index in range(0, len(platforms), 2):
+        sites = f"(site:{platforms[index]} OR site:{platforms[index + 1]})"
+        topic = AI_SERVICES[(job_id + index) % len(AI_SERVICES)]
+        primary.append(f"{sites} {demand} ({AI_SEARCHES[topic]})")
+
+    # Include secondary searches early enough to run even on busy sources.
     searches = [
-        f"(site:{platforms[0]} OR site:{platforms[1]}) hiring developers {terms(0)}",
-        f"(site:{platforms[2]} OR site:{platforms[3]}) seeking developer {terms(3)}",
-        f"(site:{platforms[4]} OR site:{platforms[5]}) looking for agency {terms(6)}",
-        f"business seeking technology partner {terms(9)}",
-        f"company hiring permanent employees {terms(12)}",
+        *primary[:4],
+        f'{demand} ("custom software development" OR "web development")',
+        *primary[4:8],
+        f'{demand} ("mobile application development" OR "SEO services")',
+        *primary[8:],
+        *(
+            f"{demand} ({terms(offset)})"
+            for offset in range(0, len(TRADITIONAL_SERVICES), 3)
+        ),
     ]
-    searches.extend(
-        f'("looking for" OR "seeking" OR "hiring") "{service}"' for service in SERVICES
-    )
     return [
         query + " -tender -tenders -RFP -RFQ -contract -contractor -freelance"
         for query in searches
