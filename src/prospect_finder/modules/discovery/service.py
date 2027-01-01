@@ -1,6 +1,8 @@
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from itertools import batched
 from time import monotonic, sleep
 
 import httpx
@@ -12,7 +14,12 @@ from prospect_finder.api.errors import PublicAPIError
 from prospect_finder.core.config import settings
 from prospect_finder.core.database import SessionLocal
 from prospect_finder.modules.discovery import repository as repo
-from prospect_finder.modules.discovery.criteria import MAX_PAGES, excluded, queries
+from prospect_finder.modules.discovery.criteria import (
+    EXTRACT_BATCH_SIZE,
+    TARGET_PROSPECTS,
+    excluded,
+    queries,
+)
 from prospect_finder.modules.discovery.models import (
     DiscoveredProspect,
     DiscoveryJob,
@@ -126,7 +133,14 @@ def job(db: Session, job_id: int) -> JobRead:
     return JobRead.model_validate(run)
 
 
-def finish(job_id: int, error: str | None) -> None:
+@dataclass
+class RunStats:
+    analyzed: int = 0
+    skipped: int = 0
+    unreadable: int = 0
+
+
+def finish(job_id: int, error: str | None, stats: RunStats) -> None:
     with SessionLocal.begin() as db:
         run = repo.job(db, job_id, lock=True)
         if run and run.status == "running":
@@ -135,6 +149,15 @@ def finish(job_id: int, error: str | None) -> None:
                 if not error
                 else ("partially_completed" if run.discovered_count else "failed")
             )
+            if run.discovered_count < TARGET_PROSPECTS:
+                reason = error or "Saved sources and search results exhausted."
+                error = (
+                    f"{run.discovered_count} of {TARGET_PROSPECTS} qualified. "
+                    f"{reason} Pages analyzed: {stats.analyzed}. "
+                    f"Duplicate or ineligible records skipped: {stats.skipped}."
+                )
+                if stats.unreadable:
+                    error += f" Unreadable pages: {stats.unreadable}."
             run.error_message = error
             run.completed_at = datetime.now(UTC)
 
@@ -191,81 +214,99 @@ def request_with_retry[T, A](
     raise AssertionError("unreachable")
 
 
-def discover(job_id: int, client: httpx.Client) -> str | None:
-    deadline = monotonic() + 1200
-    # Rotate saved URLs across manual runs without increasing the extraction budget.
+def terminal_error(exc: Exception) -> bool:
+    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (
+        401,
+        402,
+        403,
+        429,
+        432,
+        433,
+    )
+
+
+def source_batches(
+    job_id: int, client: httpx.Client, deadline: float, errors: set[str]
+) -> Iterator[dict[str, tavily.Page]]:
     with SessionLocal() as db:
         urls = [row.url for row in repo.sources(db)]
-    if len(urls) > MAX_PAGES:
-        offset = ((job_id - 1) * MAX_PAGES) % len(urls)
+    if len(urls) > EXTRACT_BATCH_SIZE:
+        offset = ((job_id - 1) * EXTRACT_BATCH_SIZE) % len(urls)
         urls = urls[offset:] + urls[:offset]
-    hits = {url: tavily.Page(url=url) for url in urls[:MAX_PAGES]}
-    errors: set[str] = set()
+    seen = set(urls)
+    for batch in batched(urls, EXTRACT_BATCH_SIZE, strict=False):
+        yield {url: tavily.Page(url=url) for url in batch}
+
+    # Tavily search has no offset. Expand across distinct queries and consume
+    # every new result before paying for another search.
     for query in queries(job_id):
-        if len(hits) >= MAX_PAGES:
-            break
+        if monotonic() >= deadline:
+            errors.add("Time budget exceeded")
+            return
         try:
             results = request_with_retry(deadline, tavily.search, client, query)
         except (httpx.HTTPError, ValueError) as exc:
             errors.add("Tavily search: " + provider_error(exc))
-            if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (
-                401,
-                402,
-                403,
-                429,
-                432,
-                433,
-            ):
-                break
+            if terminal_error(exc):
+                return
             continue
-        for hit in results:
-            if hit.url not in hits:
-                hits[hit.url] = hit
-                break
+        fresh = {hit.url: hit for hit in results if hit.url not in seen}
+        seen.update(fresh)
+        for batch in batched(fresh, EXTRACT_BATCH_SIZE, strict=False):
+            yield {url: fresh[url] for url in batch}
 
-    if not hits:
-        return "; ".join(sorted(errors)) or None
-    try:
-        pages = request_with_retry(
-            deadline, tavily.extract, client, list(hits)[:MAX_PAGES]
-        )
-    except (httpx.HTTPError, ValueError) as exc:
-        return "Tavily extract: " + provider_error(exc)
-    missing = len(hits) - len({p.url for p in pages})
-    if missing:
-        errors.add(f"Tavily could not read {missing} of {len(hits)} sources")
-    for page in pages[:MAX_PAGES]:
-        if monotonic() > deadline:
+
+def discover(job_id: int, client: httpx.Client, stats: RunStats) -> str | None:
+    deadline = monotonic() + 1200
+    errors: set[str] = set()
+    for hits in source_batches(job_id, client, deadline, errors):
+        if monotonic() >= deadline:
             errors.add("Time budget exceeded")
             break
-        page.published_date = hits[page.url].published_date or page.published_date
         try:
-            leads, malformed = request_with_retry(
-                deadline, openrouter.analyze, client, page.raw_content or ""
-            )
-            if malformed:
-                errors.add("OpenRouter returned invalid records")
+            pages = request_with_retry(deadline, tavily.extract, client, list(hits))
         except (httpx.HTTPError, ValueError) as exc:
-            errors.add("OpenRouter: " + provider_error(exc))
-            if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (
-                401,
-                402,
-                403,
-                429,
-            ):
+            errors.add("Tavily extract: " + provider_error(exc))
+            if terminal_error(exc):
                 break
             continue
-        # Do not hold database locks or connections across provider requests.
-        with SessionLocal.begin() as db:
-            run = repo.job(db, job_id, lock=True)
-            if not run or run.status != "running":
-                return "Job expired"
-            for lead in leads:
-                repo.stage(db, run, page, lead)
-    return "; ".join(sorted(errors)) or None
+        unique_pages = {page.url: page for page in pages}
+        stats.unreadable += len(hits) - len(unique_pages)
+        for page in unique_pages.values():
+            if monotonic() >= deadline:
+                errors.add("Time budget exceeded")
+                return "; ".join(sorted(errors))
+            page.published_date = hits[page.url].published_date or page.published_date
+            try:
+                leads, malformed = request_with_retry(
+                    deadline, openrouter.analyze, client, page.raw_content or ""
+                )
+                stats.analyzed += 1
+                if malformed:
+                    errors.add("OpenRouter returned invalid records")
+            except (httpx.HTTPError, ValueError) as exc:
+                errors.add("OpenRouter: " + provider_error(exc))
+                if terminal_error(exc):
+                    return "; ".join(sorted(errors))
+                continue
+            with SessionLocal.begin() as db:
+                run = repo.job(db, job_id, lock=True)
+                if not run or run.status != "running":
+                    return "Job expired"
+                for lead in leads:
+                    if not repo.stage(db, run, page, lead):
+                        stats.skipped += 1
+                    if run.discovered_count >= TARGET_PROSPECTS:
+                        return None
+    if stats.unreadable and not stats.analyzed:
+        errors.add("Tavily could not read any pages")
+    if errors:
+        return "; ".join(sorted(errors))
+    return None
 
 
 def run_job(job_id: int) -> None:
+    stats = RunStats()
     try:
         with SessionLocal.begin() as db:
             run = repo.job(db, job_id, lock=True)
@@ -273,11 +314,11 @@ def run_job(job_id: int) -> None:
                 return
             run.status = "running"
         with httpx.Client(timeout=timeout_seconds(), follow_redirects=False) as client:
-            error = discover(job_id, client)
+            error = discover(job_id, client, stats)
     except Exception:
         # Never persist provider bodies, request headers or database parameters.
         error = "Discovery interrupted by an internal error"
-    finish(job_id, error)
+    finish(job_id, error, stats)
 
 
 def prospects(db: Session, status: Review | None, job_id: int | None) -> list[LeadRead]:

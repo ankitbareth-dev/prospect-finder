@@ -26,7 +26,9 @@ SOURCES = (
     "reddit.com",
     "producthunt.com",
 )
-MAX_PAGES = 5
+TARGET_PROSPECTS = 100
+EXTRACT_BATCH_SIZE = 5
+SEARCH_RESULTS = 20
 ALLOWED_TYPES = ("job_posting", "service_requirement", "other")
 
 # Match each opportunity independently: a single page may contain many listings.
@@ -94,6 +96,9 @@ def queries(job_id: int) -> list[str]:
         f"business seeking technology partner {terms(9)}",
         f"company hiring permanent employees {terms(12)}",
     ]
+    searches.extend(
+        f'("looking for" OR "seeking" OR "hiring") "{service}"' for service in SERVICES
+    )
     return [
         query + " -tender -tenders -RFP -RFQ -contract -contractor -freelance"
         for query in searches

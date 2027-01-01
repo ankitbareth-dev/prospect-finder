@@ -6,6 +6,7 @@ import httpx
 from pydantic import BaseModel, HttpUrl
 
 from prospect_finder.core.config import settings
+from prospect_finder.modules.discovery.criteria import SEARCH_RESULTS
 
 
 class Page(BaseModel):
@@ -65,7 +66,7 @@ def search(client: httpx.Client, query: str) -> list[Page]:
             "query": query,
             "search_depth": "basic",
             "time_range": "month",
-            "max_results": 3,
+            "max_results": SEARCH_RESULTS,
         },
     )
     return [p for p in pages if public_url(p.url)]

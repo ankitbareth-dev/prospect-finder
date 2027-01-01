@@ -1,10 +1,10 @@
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 
-from sqlalchemy import case, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.orm import Session
 
-from prospect_finder.modules.discovery.criteria import excluded
+from prospect_finder.modules.discovery.criteria import SERVICES, excluded
 from prospect_finder.modules.discovery.models import (
     DiscoveredProspect,
     DiscoveryJob,
@@ -12,6 +12,7 @@ from prospect_finder.modules.discovery.models import (
 )
 from prospect_finder.modules.discovery.providers.openrouter import Candidate
 from prospect_finder.modules.discovery.providers.tavily import Page
+from prospect_finder.modules.prospects.models import Prospect
 
 ACTIVE = ("pending", "running")
 
@@ -82,12 +83,12 @@ def lock_leads(db: Session, ids: list[int]) -> list[DiscoveredProspect]:
     )
 
 
-def stage(db: Session, run: DiscoveryJob, page: Page, lead: Candidate) -> None:
-    if excluded(
+def stage(db: Session, run: DiscoveryJob, page: Page, lead: Candidate) -> bool:
+    if lead.service_category not in SERVICES or excluded(
         lead.opportunity_type, lead.requirement, lead.job_title, lead.service_category
     ):
-        return
-    identity = lead.email or lead.company_name or page.url
+        return False
+    identity = lead.email or lead.company_name or lead.website or page.url
     key = sha256(f"{identity}\n{lead.requirement}".casefold().encode()).hexdigest()
     existing = db.scalar(
         select(DiscoveredProspect).where(DiscoveredProspect.fingerprint == key)
@@ -95,7 +96,25 @@ def stage(db: Session, run: DiscoveryJob, page: Page, lead: Candidate) -> None:
     if existing:
         if page.url not in existing.source_urls:
             existing.source_urls = [*existing.source_urls, page.url]
-        return
+        return False
+    # A rewritten requirement or a second listing must not count the same
+    # contact twice. Keep separate named email contacts at one company.
+    if lead.email:
+        if db.scalar(select(Prospect.id).where(Prospect.email == lead.email)):
+            return False
+        match = DiscoveredProspect.email == lead.email
+        if lead.company_name:
+            match |= DiscoveredProspect.email.is_(None) & (
+                func.lower(DiscoveredProspect.company_name) == lead.company_name.lower()
+            )
+    elif lead.company_name:
+        match = func.lower(DiscoveredProspect.company_name) == lead.company_name.lower()
+    elif lead.website:
+        match = DiscoveredProspect.website == lead.website
+    else:
+        match = func.lower(DiscoveredProspect.requirement) == lead.requirement.lower()
+    if db.scalar(select(DiscoveredProspect.id).where(match)):
+        return False
     db.add(
         DiscoveredProspect(
             **lead.model_dump(),
@@ -107,3 +126,4 @@ def stage(db: Session, run: DiscoveryJob, page: Page, lead: Candidate) -> None:
     )
     run.discovered_count += 1
     db.flush()
+    return True
