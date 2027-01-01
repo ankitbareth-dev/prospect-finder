@@ -1,5 +1,7 @@
+from collections.abc import Callable
 from datetime import UTC, datetime
-from time import monotonic
+from email.utils import parsedate_to_datetime
+from time import monotonic, sleep
 
 import httpx
 from pydantic import ValidationError
@@ -98,7 +100,51 @@ def provider_error(exc: Exception) -> str:
         return f"HTTP {exc.response.status_code}"
     if isinstance(exc, httpx.TimeoutException):
         return "timeout"
-    return "unavailable or invalid response"
+    if isinstance(exc, openrouter.InvalidOutput):
+        return str(exc)
+    if isinstance(exc, httpx.TransportError):
+        return "network connection failed"
+    return "invalid provider response"
+
+
+def retry_after(response: httpx.Response) -> float:
+    value = response.headers.get("Retry-After", "")
+    if not value:
+        return 0
+    try:
+        if value.isascii() and value.isdigit():
+            return float(value)
+        return (parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds()
+    except ValueError, TypeError, OverflowError:
+        return 0
+
+
+def request_with_retry[T, A](
+    deadline: float,
+    operation: Callable[[httpx.Client, A], T],
+    client: httpx.Client,
+    argument: A,
+) -> T:
+    for attempt in range(3):
+        if monotonic() >= deadline:
+            raise httpx.TimeoutException("Discovery deadline reached")
+        try:
+            return operation(client, argument)
+        except (
+            httpx.TransportError,
+            httpx.HTTPStatusError,
+            openrouter.InvalidOutput,
+        ) as exc:
+            delay = float(2 ** (attempt + 1))
+            if isinstance(exc, httpx.HTTPStatusError):
+                if exc.response.status_code not in (408, 429, 500, 502, 503, 504):
+                    raise
+                delay = max(delay, retry_after(exc.response))
+            # Never shorten a provider cooldown or wait past the job budget.
+            if attempt == 2 or delay > 60 or monotonic() + delay >= deadline:
+                raise
+            sleep(delay)
+    raise AssertionError("unreachable")
 
 
 def discover(job_id: int, client: httpx.Client) -> str | None:
@@ -107,7 +153,7 @@ def discover(job_id: int, client: httpx.Client) -> str | None:
     errors: set[str] = set()
     for query in queries(job_id):
         try:
-            results = tavily.search(client, query)
+            results = request_with_retry(deadline, tavily.search, client, query)
         except (httpx.HTTPError, ValueError) as exc:
             errors.add("Tavily search: " + provider_error(exc))
             if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (
@@ -128,18 +174,23 @@ def discover(job_id: int, client: httpx.Client) -> str | None:
     if not hits:
         return "; ".join(sorted(errors)) or None
     try:
-        pages = tavily.extract(client, list(hits)[:MAX_PAGES])
+        pages = request_with_retry(
+            deadline, tavily.extract, client, list(hits)[:MAX_PAGES]
+        )
     except (httpx.HTTPError, ValueError) as exc:
         return "Tavily extract: " + provider_error(exc)
-    if len({p.url for p in pages}) < len(hits):
-        errors.add("Some sources were inaccessible")
+    missing = len(hits) - len({p.url for p in pages})
+    if missing:
+        errors.add(f"Tavily could not read {missing} of {len(hits)} sources")
     for page in pages[:MAX_PAGES]:
         if monotonic() > deadline:
             errors.add("Time budget exceeded")
             break
         page.published_date = hits[page.url].published_date or page.published_date
         try:
-            leads, malformed = openrouter.analyze(client, page.raw_content or "")
+            leads, malformed = request_with_retry(
+                deadline, openrouter.analyze, client, page.raw_content or ""
+            )
             if malformed:
                 errors.add("OpenRouter returned invalid records")
         except (httpx.HTTPError, ValueError) as exc:

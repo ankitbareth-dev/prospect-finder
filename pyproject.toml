@@ -40,3 +40,7 @@ src = ["src"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+
+
+[tool.fastapi]
+entrypoint = "prospect_finder.main:app"

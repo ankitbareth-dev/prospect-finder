@@ -78,6 +78,8 @@ class DiscoveryTests(TestCase):
         self.rate_limit = False
         self.malformed = False
         self.timeout = False
+        self.sleep = self.enterContext(patch.object(service, "sleep"))
+        self.failures = []
         self.client_class = httpx.Client
         self.enterContext(patch.object(httpx, "Client", side_effect=self.mock_client))
 
@@ -114,6 +116,8 @@ class DiscoveryTests(TestCase):
                     ]
                 },
             )
+        if self.failures:
+            return self.failures.pop(0)
         if self.rate_limit and len(self.requests) > 7:
             return httpx.Response(429, text="private")
         content = (
@@ -155,7 +159,12 @@ class DiscoveryTests(TestCase):
         payload = json.loads(self.requests[-1].content)
         self.assertEqual(payload["model"], "openrouter/free")
         self.assertEqual(payload["response_format"]["type"], "json_schema")
-        self.assertFalse(payload["provider"]["allow_fallbacks"])
+        self.assertTrue(payload["provider"]["allow_fallbacks"])
+        self.assertEqual(payload["max_tokens"], 4096)
+        self.assertEqual(
+            payload["provider"]["max_price"],
+            {"prompt": 0, "completion": 0, "request": 0},
+        )
         row = self.leads()[0]
         self.assertEqual(row["status"], "pending")
         self.assertEqual(row["source_urls"], [URL])
@@ -247,6 +256,33 @@ class DiscoveryTests(TestCase):
         )
         self.assertEqual(self.start()["status"], "partially_completed")
         self.assertEqual([row["requirement"] for row in self.leads()], [REQ])
+
+    def test_recovers_after_rate_limit_and_temporary_failure(self):
+        self.failures = [
+            httpx.Response(429, headers={"Retry-After": "3"}),
+            httpx.Response(503),
+        ]
+        job = self.start()
+        self.assertEqual(job["status"], "completed")
+        self.assertEqual(job["discovered_count"], 1)
+        self.assertEqual([c.args[0] for c in self.sleep.call_args_list], [3, 4])
+
+    def test_truncated_response_is_not_parsed(self):
+        choice = {"finish_reason": "length", "message": {"content": "private"}}
+        self.failures = [
+            httpx.Response(200, json={"choices": [choice]}) for _ in range(3)
+        ]
+        job = self.start()
+        self.assertEqual(job["status"], "failed")
+        self.assertIn("cut short", job["error_message"])
+        self.assertNotIn("private", job["error_message"])
+        self.assertEqual(self.sleep.call_count, 2)
+
+    def test_no_retry_for_long_cooldown_or_invalid_credentials(self):
+        for code in (429, 401):
+            self.failures = [httpx.Response(code, headers={"Retry-After": "300"})]
+            self.assertIn(str(code), self.start()["error_message"])
+            self.sleep.assert_not_called()
 
     def test_no_provider_requests_without_keys(self):
         with patch.object(settings, "tavily_api_key", SecretStr("")):
