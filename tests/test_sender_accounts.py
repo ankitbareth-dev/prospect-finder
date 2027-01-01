@@ -22,6 +22,7 @@ PATH = "/api/v1/sender-accounts"
 BODY = {
     "email": "Sender@gmail.com",
     "display_name": "Test Sender",
+    "country": "India",
     "app_password": "aaaa bbbb cccc dddd",
 }
 
@@ -76,7 +77,52 @@ class SenderTests(TestCase):
         self.client.cookies.clear()
         self.assertEqual(self.client.get(PATH).status_code, 401)
         self.assertEqual(self.client.post(PATH, json=BODY).status_code, 401)
+        self.assertEqual(self.client.get(PATH + "/countries").status_code, 401)
+        self.assertEqual(
+            self.client.patch(
+                PATH + "/1/country", json={"country": "India"}
+            ).status_code,
+            401,
+        )
         self.ssl.assert_not_called()
+
+    def test_country_required(self):
+        body = BODY.copy()
+        del body["country"]
+        for extra in [{}, {"country": None}, {"country": ""}, {"country": "Mars"}]:
+            self.assertEqual(self.client.post(PATH, json=body | extra).status_code, 422)
+            self.assertEqual(
+                self.client.patch(PATH + "/1/country", json=extra).status_code, 422
+            )
+        self.ssl.assert_not_called()
+
+    def test_country_options_and_update(self):
+        countries = self.client.get(PATH + "/countries").json()["data"]
+        self.assertEqual(len(set(countries)), 249)
+        self.assertTrue({"India", "United States", "Australia"}.issubset(countries))
+        self.mock_cipher()
+        for email in ("one@gmail.com", "two@gmail.com"):
+            self.assertEqual(
+                self.client.post(PATH, json=BODY | {"email": email}).status_code, 201
+            )
+        update = {"country": "Australia"}
+        self.assertEqual(
+            self.client.patch(PATH + "/999/country", json=update).status_code, 404
+        )
+        path = PATH + "/1/country"
+        self.assertEqual(
+            self.client.patch(
+                path, json=update | {"email": "test@gmail.com"}
+            ).status_code,
+            422,
+        )
+        result = self.client.patch(path, json=update)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json()["data"]["country"], "Australia")
+        self.assertNotIn("password", result.text)
+        rows = self.client.get(PATH).json()["data"]
+        self.assertEqual([row["country"] for row in rows], ["Australia", "India"])
+        self.assertEqual(self.ssl.call_count, 2)
 
     def test_invalid_input(self):
         for extra in [
@@ -134,12 +180,14 @@ class SenderTests(TestCase):
                     "id",
                     "email",
                     "display_name",
+                    "country",
                     "is_active",
                     "created_at",
                     "verified_at",
                 },
             )
             self.assertTrue(row["is_active"])
+            self.assertEqual(row["country"], "India")
         duplicate = self.client.post(PATH, json=BODY | {"email": "sender@gmail.com"})
         self.assertEqual(duplicate.status_code, 409)
         self.ssl.assert_called_once()

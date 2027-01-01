@@ -2,9 +2,15 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, field_validator
 
+from prospect_finder.modules.sender_accounts.countries import Country
 
-class SenderCreate(BaseModel):
+
+class CountryUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    country: Country
+
+
+class SenderCreate(CountryUpdate):
     email: EmailStr
     display_name: str = Field(min_length=1, max_length=128)
     app_password: SecretStr
@@ -37,6 +43,7 @@ class SenderRead(BaseModel):
     id: int
     email: str
     display_name: str
+    country: str | None
     is_active: bool
     verified_at: datetime
     created_at: datetime

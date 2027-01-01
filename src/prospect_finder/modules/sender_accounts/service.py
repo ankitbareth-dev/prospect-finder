@@ -106,6 +106,7 @@ def add_account(db: Session, sender: SenderCreate) -> SenderRead:
     account = SenderAccount(
         email=sender.email,
         display_name=sender.display_name,
+        country=sender.country,
         encrypted_app_password=encrypted.decode("ascii"),
         verified_at=datetime.now(UTC),
     )
@@ -125,3 +126,13 @@ def add_account(db: Session, sender: SenderCreate) -> SenderRead:
 
 def get_accounts(db: Session) -> list[SenderRead]:
     return [SenderRead.model_validate(row) for row in repository.list_accounts(db)]
+
+
+def update_country(db: Session, sender_id: int, country: str) -> SenderRead:
+    account = db.get(SenderAccount, sender_id)
+    if account is None:
+        raise PublicAPIError(404, "SENDER_NOT_FOUND", "Sender account not found")
+    account.country = country
+    result = SenderRead.model_validate(account)
+    db.commit()
+    return result
