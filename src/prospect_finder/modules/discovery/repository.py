@@ -4,6 +4,7 @@ from hashlib import sha256
 from sqlalchemy import case, select, update
 from sqlalchemy.orm import Session
 
+from prospect_finder.modules.discovery.criteria import excluded
 from prospect_finder.modules.discovery.models import (
     DiscoveredProspect,
     DiscoveryJob,
@@ -82,6 +83,10 @@ def lock_leads(db: Session, ids: list[int]) -> list[DiscoveredProspect]:
 
 
 def stage(db: Session, run: DiscoveryJob, page: Page, lead: Candidate) -> None:
+    if excluded(
+        lead.opportunity_type, lead.requirement, lead.job_title, lead.service_category
+    ):
+        return
     identity = lead.email or lead.company_name or page.url
     key = sha256(f"{identity}\n{lead.requirement}".casefold().encode()).hexdigest()
     existing = db.scalar(

@@ -12,7 +12,7 @@ from prospect_finder.api.errors import PublicAPIError
 from prospect_finder.core.config import settings
 from prospect_finder.core.database import SessionLocal
 from prospect_finder.modules.discovery import repository as repo
-from prospect_finder.modules.discovery.criteria import MAX_PAGES, queries
+from prospect_finder.modules.discovery.criteria import MAX_PAGES, excluded, queries
 from prospect_finder.modules.discovery.models import (
     DiscoveredProspect,
     DiscoveryJob,
@@ -299,6 +299,17 @@ def pending(db: Session, ids: list[int]) -> list[DiscoveredProspect]:
     return rows
 
 
+def require_eligible(row: DiscoveredProspect) -> None:
+    if excluded(
+        row.opportunity_type, row.requirement, row.job_title, row.service_category
+    ):
+        raise PublicAPIError(
+            422,
+            "EXCLUDED_OPPORTUNITY",
+            "Tender and contract opportunities are excluded",
+        )
+
+
 def edit(db: Session, lead_id: int, changes: Edit) -> LeadRead:
     row = pending(db, [lead_id])[0]
     values = changes.model_dump(exclude_unset=True)
@@ -309,6 +320,7 @@ def edit(db: Session, lead_id: int, changes: Edit) -> LeadRead:
         raise PublicAPIError(422, "INVALID_EDIT", "Provide valid prospect changes")
     for key, value in values.items():
         setattr(row, key, value)
+    require_eligible(row)
     result = LeadRead.model_validate(row)
     db.commit()
     return result
@@ -326,6 +338,8 @@ def reject(db: Session, lead_id: int) -> LeadRead:
 def approve(db: Session, ids: list[int], sender_id: int) -> list[LeadRead]:
     require_sender(db, sender_id)
     rows = pending(db, ids)
+    for row in rows:
+        require_eligible(row)
     try:
         prospects_to_add = [
             ProspectRow.model_validate(row, from_attributes=True) for row in rows
