@@ -3,7 +3,33 @@ from sqlalchemy.orm import Session
 
 from prospect_finder.api.responses import Success
 from prospect_finder.modules.discovery import service
-from prospect_finder.modules.discovery.schemas import Edit, JobRead, LeadRead, Review
+from prospect_finder.modules.discovery.schemas import (
+    Edit,
+    JobRead,
+    LeadRead,
+    Review,
+    SourceRead,
+)
+
+
+def sources(db: Session) -> Success[list[SourceRead]]:
+    return Success(message="Discovery sources retrieved", data=service.list_sources(db))
+
+
+def save_source(
+    db: Session, url: str, source_id: int | None = None
+) -> Success[SourceRead]:
+    return Success(
+        message="Discovery source added"
+        if source_id is None
+        else "Discovery source updated",
+        data=service.save_source(db, url, source_id),
+    )
+
+
+def delete_source(db: Session, source_id: int) -> Success[None]:
+    service.delete_source(db, source_id)
+    return Success(message="Discovery source deleted", data=None)
 
 
 def start(db: Session, tasks: BackgroundTasks) -> Success[JobRead]:

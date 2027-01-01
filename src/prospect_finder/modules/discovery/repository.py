@@ -4,11 +4,23 @@ from hashlib import sha256
 from sqlalchemy import case, select, update
 from sqlalchemy.orm import Session
 
-from prospect_finder.modules.discovery.models import DiscoveredProspect, DiscoveryJob
+from prospect_finder.modules.discovery.models import (
+    DiscoveredProspect,
+    DiscoveryJob,
+    DiscoverySource,
+)
 from prospect_finder.modules.discovery.providers.openrouter import Candidate
 from prospect_finder.modules.discovery.providers.tavily import Page
 
 ACTIVE = ("pending", "running")
+
+
+def sources(db: Session) -> list[DiscoverySource]:
+    return list(db.scalars(select(DiscoverySource).order_by(DiscoverySource.id)))
+
+
+def source_for_update(db: Session, source_id: int) -> DiscoverySource | None:
+    return db.get(DiscoverySource, source_id, with_for_update=True)
 
 
 def expire_jobs(db: Session) -> None:

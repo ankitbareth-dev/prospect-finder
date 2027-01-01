@@ -13,6 +13,8 @@ from prospect_finder.modules.discovery.schemas import (
     JobRead,
     LeadRead,
     Review,
+    SourceRead,
+    SourceWrite,
 )
 
 router = APIRouter(
@@ -28,6 +30,28 @@ router = APIRouter(
     },
 )
 Database = Annotated[Session, Depends(get_db)]
+
+
+@router.get("/sources")
+def list_sources(db: Database) -> Success[list[SourceRead]]:
+    return controller.sources(db)
+
+
+@router.post("/sources", status_code=201)
+def add_source(request: SourceWrite, db: Database) -> Success[SourceRead]:
+    return controller.save_source(db, request.url)
+
+
+@router.patch("/sources/{source_id}")
+def edit_source(
+    source_id: int, request: SourceWrite, db: Database
+) -> Success[SourceRead]:
+    return controller.save_source(db, request.url, source_id)
+
+
+@router.delete("/sources/{source_id}")
+def delete_source(source_id: int, db: Database) -> Success[None]:
+    return controller.delete_source(db, source_id)
 
 
 @router.post("/jobs", status_code=202)

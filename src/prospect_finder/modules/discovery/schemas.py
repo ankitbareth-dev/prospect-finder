@@ -1,3 +1,4 @@
+import re
 from datetime import datetime
 from typing import Literal
 
@@ -11,6 +12,8 @@ from pydantic import (
     field_validator,
 )
 
+from prospect_finder.modules.discovery.providers.tavily import public_url
+
 Opportunity = Literal[
     "freelance_project",
     "job_posting",
@@ -19,6 +22,37 @@ Opportunity = Literal[
     "other",
 ]
 Review = Literal["pending", "approved", "rejected"]
+
+
+class SourceWrite(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    url: str = Field(max_length=2083, examples=["https://example.org/jobs"])
+
+    @field_validator("url")
+    @classmethod
+    def normalize_url(cls, value: str) -> str:
+        if not re.fullmatch(r"https?://[^/\\\s?#][^\\\s]*", value, re.I):
+            raise ValueError("Expected an HTTP or HTTPS URL")
+        url = HttpUrl(value)
+        host = url.host or ""
+        if not public_url(str(url)):
+            raise ValueError("Expected a public URL")
+        if not host.startswith("[") and not all(
+            re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+            for label in host.split(".")
+        ):
+            raise ValueError("Invalid hostname")
+        normalized = str(url).split("#", 1)[0]
+        if len(normalized) > 2083:
+            raise ValueError("URL too long")
+        return normalized
+
+
+class SourceRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    url: str
+    created_at: datetime
 
 
 class JobRead(BaseModel):

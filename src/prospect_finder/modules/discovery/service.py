@@ -13,12 +13,56 @@ from prospect_finder.core.config import settings
 from prospect_finder.core.database import SessionLocal
 from prospect_finder.modules.discovery import repository as repo
 from prospect_finder.modules.discovery.criteria import MAX_PAGES, queries
-from prospect_finder.modules.discovery.models import DiscoveredProspect, DiscoveryJob
+from prospect_finder.modules.discovery.models import (
+    DiscoveredProspect,
+    DiscoveryJob,
+    DiscoverySource,
+)
 from prospect_finder.modules.discovery.providers import openrouter, tavily
-from prospect_finder.modules.discovery.schemas import Edit, JobRead, LeadRead, Review
+from prospect_finder.modules.discovery.schemas import (
+    Edit,
+    JobRead,
+    LeadRead,
+    Review,
+    SourceRead,
+)
 from prospect_finder.modules.prospects.repository import insert_ids
 from prospect_finder.modules.prospects.schemas import ProspectRow
 from prospect_finder.modules.prospects.service import require_sender
+
+
+def list_sources(db: Session) -> list[SourceRead]:
+    return [SourceRead.model_validate(row) for row in repo.sources(db)]
+
+
+def require_source(db: Session, source_id: int) -> DiscoverySource:
+    source = repo.source_for_update(db, source_id)
+    if source is None:
+        raise PublicAPIError(404, "SOURCE_NOT_FOUND", "Discovery source not found")
+    return source
+
+
+def save_source(db: Session, url: str, source_id: int | None = None) -> SourceRead:
+    source = DiscoverySource() if source_id is None else require_source(db, source_id)
+    source.url = url
+    db.add(source)
+    try:
+        db.flush()
+        result = SourceRead.model_validate(source)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        if any(row.url == url for row in repo.sources(db)):
+            raise PublicAPIError(
+                409, "SOURCE_EXISTS", "Source URL already saved"
+            ) from None
+        raise
+    return result
+
+
+def delete_source(db: Session, source_id: int) -> None:
+    db.delete(require_source(db, source_id))
+    db.commit()
 
 
 def timeout_seconds() -> float:
@@ -149,9 +193,17 @@ def request_with_retry[T, A](
 
 def discover(job_id: int, client: httpx.Client) -> str | None:
     deadline = monotonic() + 1200
-    hits: dict[str, tavily.Page] = {}
+    # Rotate saved URLs across manual runs without increasing the extraction budget.
+    with SessionLocal() as db:
+        urls = [row.url for row in repo.sources(db)]
+    if len(urls) > MAX_PAGES:
+        offset = ((job_id - 1) * MAX_PAGES) % len(urls)
+        urls = urls[offset:] + urls[:offset]
+    hits = {url: tavily.Page(url=url) for url in urls[:MAX_PAGES]}
     errors: set[str] = set()
     for query in queries(job_id):
+        if len(hits) >= MAX_PAGES:
+            break
         try:
             results = request_with_retry(deadline, tavily.search, client, query)
         except (httpx.HTTPError, ValueError) as exc:

@@ -22,6 +22,7 @@ from prospect_finder.modules.prospects.models import Prospect
 from prospect_finder.modules.sender_accounts.models import SenderAccount
 
 JOBS = "/api/v1/discovery/jobs"
+SOURCES = "/api/v1/discovery/sources"
 LEADS = "/api/v1/discovery/prospects"
 URL = "https://example.com/request"
 REQ = "We need a contractor for website development this month."
@@ -150,6 +151,72 @@ class DiscoveryTests(TestCase):
 
     def leads(self):
         return self.client.get(LEADS).json()["data"]
+
+    def test_source_crud_without_provider_calls(self):
+        created = self.client.post(
+            SOURCES, json={"url": "HTTPS://Example.COM/jobs#top"}
+        )
+        self.assertEqual(created.status_code, 201)
+        row = created.json()["data"]
+        self.assertEqual(row["url"], "https://example.com/jobs")
+        path = f"{SOURCES}/{row['id']}"
+        self.assertEqual(
+            self.client.post(SOURCES, json={"url": row["url"]}).status_code, 409
+        )
+        self.assertEqual(
+            self.client.patch(path, json={"url": "invalid"}).status_code, 422
+        )
+        self.assertEqual(self.client.get(SOURCES).json()["data"], [row])
+        updated = self.client.patch(path, json={"url": URL})
+        self.assertEqual(updated.json()["data"]["url"], URL)
+        self.assertEqual(self.client.delete(path).status_code, 200)
+        self.assertEqual(self.client.get(SOURCES).json()["data"], [])
+        self.assertEqual(self.client.delete(path).status_code, 404)
+        self.assertEqual(self.client.patch(path, json={"url": URL}).status_code, 404)
+        self.assertEqual(self.client.get(JOBS).json()["data"], [])
+        self.assertEqual(self.requests, [])
+
+    def test_source_validation_and_auth(self):
+        for url in [
+            "example.com",
+            "https:///jobs",
+            "ftp://example.org",
+            "https://user:pass@example.org",
+            "http://localhost",
+            "http://127.0.0.1",
+            "http://[::1]",
+            "https://example..org",
+        ]:
+            self.assertEqual(
+                self.client.post(SOURCES, json={"url": url}).status_code, 422, url
+            )
+        self.client.cookies.clear()
+        for method, path in [
+            ("GET", SOURCES),
+            ("POST", SOURCES),
+            ("PATCH", SOURCES + "/1"),
+            ("DELETE", SOURCES + "/1"),
+        ]:
+            response = self.client.request(method, path, json={"url": URL})
+            self.assertEqual(response.status_code, 401)
+
+    def test_manual_search_rotates_sources_and_fills_free_slots(self):
+        urls = [f"https://example.org/jobs/{i}" for i in range(6)]
+        for url in urls:
+            self.assertEqual(
+                self.client.post(SOURCES, json={"url": url}).status_code, 201
+            )
+        self.assertEqual(self.requests, [])
+        for expected in [urls[:5], urls[5:] + urls[:4]]:
+            self.start()
+            self.assertEqual(self.requests[0].url.path, "/extract")
+            self.assertEqual(json.loads(self.requests[0].content)["urls"], expected)
+            self.requests.clear()
+        for row in self.client.get(SOURCES).json()["data"][1:]:
+            self.client.delete(f"{SOURCES}/{row['id']}")
+        self.start()
+        extract = next(r for r in self.requests if r.url.path == "/extract")
+        self.assertEqual(json.loads(extract.content)["urls"], [urls[0], URL])
 
     def test_discovery_without_sender_and_review(self):
         job = self.start()
